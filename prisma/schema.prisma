@@ -1,0 +1,438 @@
+// Gehtta database schema — full v1 covering every module built so far:
+// Auth, Profile/Onboarding, Events, Matches/Calls, Dates, Wallet, Circle, Notifications.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------- Enums ----------
+
+enum OtpPurpose {
+  SIGNUP_VERIFY
+  PASSWORD_RESET
+}
+
+enum Gender {
+  MALE
+  FEMALE
+}
+
+enum IncomeBracket {
+  BELOW_100K
+  FROM_100K_TO_500K
+  FROM_500K_TO_1M
+  ABOVE_1M
+}
+
+enum IdVerificationStatus {
+  UNSUBMITTED
+  PENDING
+  VERIFIED
+  FAILED
+}
+
+enum EventTier {
+  CLASSIC
+  SPECIAL
+  MATCH_MAKE
+  GOLDEN_TICKET
+}
+
+enum EventStatus {
+  UPCOMING
+  FULL
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum GuestStatus {
+  JOINED
+  WAITING
+  ATTENDED
+  LEFT
+}
+
+enum MatchStatus {
+  PENDING
+  MATCHED
+  POPPED
+}
+
+enum CallDecisionType {
+  MATCH
+  POP
+}
+
+enum CallStatus {
+  SCHEDULED
+  IN_PROGRESS
+  ENDED
+}
+
+enum ReservationStatus {
+  PENDING
+  RESERVED
+  CANCELLED
+  COMPLETED
+  EXPIRED
+}
+
+enum WalletTxType {
+  TOPUP
+  DATE_DEBIT
+  REFUND
+}
+
+enum WalletTxStatus {
+  PENDING
+  SUCCESS
+  FAILED
+}
+
+enum ReactionType {
+  LIKE
+  DISLIKE
+  LOVE
+  LAUGH
+  CLAP
+  WOW
+}
+
+enum NotificationType {
+  REVEAL_PENDING
+  MATCH_FOUND
+  CALL_SCHEDULED
+  CALL_REMINDER
+  RESERVATION_PENDING
+  RESERVATION_CONFIRMED
+  WALLET_TOPUP
+  GENERAL
+}
+
+// ---------- Core ----------
+
+model User {
+  id                   String                @id @default(uuid())
+  email                String                @unique
+  passwordHash         String
+  isVerified           Boolean               @default(false)
+
+  otpCodeHash          String?
+  otpPurpose           OtpPurpose?
+  otpExpiresAt         DateTime?
+  otpAttempts          Int                   @default(0)
+  refreshTokenHash     String?
+
+  // Profile / onboarding — filled in progressively as each screen is completed.
+  secretName           String?               @unique
+  realName              String?
+  gender               Gender?
+  dateOfBirth          DateTime?
+  incomeBracket        IncomeBracket?
+  bio                  String?
+  traits               String[]              @default([])
+  profilePhotoUrl      String?
+  voiceIntroUrl        String?
+
+  compatibilityAnswers Json?
+  compatibilityScores  Json?
+  compatibilityTags    String[]              @default([])
+
+  idVerificationStatus IdVerificationStatus  @default(UNSUBMITTED)
+
+  walletBalanceKobo    Int                   @default(0)
+
+  // Enforces "one hosted event per month" at the service layer.
+  lastEventCreatedAt   DateTime?
+
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+
+  hostedEvents         Event[]               @relation("HostedEvents")
+  eventGuestRecords    EventGuest[]
+  ratingsGiven         EventRating[]         @relation("RatingsGiven")
+  ratingsReceived      EventRating[]         @relation("RatingsReceived")
+  matchesAsA           Match[]               @relation("MatchUserA")
+  matchesAsB           Match[]               @relation("MatchUserB")
+  walletTransactions   WalletTransaction[]
+  posts                CirclePost[]
+  comments             PostComment[]
+  reactions            PostReaction[]
+  notifications        Notification[]
+  hiddenPosts          HiddenPost[]
+  reportsMade          ReportedPost[]        @relation("ReportsMade")
+  blockedUsers         BlockedUser[]         @relation("BlockerOf")
+  blockedByUsers       BlockedUser[]         @relation("BlockedByOf")
+  idVerificationJobs   IdVerificationJob[]
+
+  @@map("users")
+}
+
+model IdVerificationJob {
+  id         String               @id @default(uuid())
+  userId     String
+  user       User                 @relation(fields: [userId], references: [id])
+  provider   String               @default("smile_id")
+  providerJobId String?
+  status     IdVerificationStatus @default(PENDING)
+  resultJson Json?
+  createdAt  DateTime             @default(now())
+  updatedAt  DateTime             @updatedAt
+
+  @@map("id_verification_jobs")
+}
+
+// ---------- Events ----------
+
+model Event {
+  id                  String       @id @default(uuid())
+  hostId              String
+  host                User         @relation("HostedEvents", fields: [hostId], references: [id])
+
+  tier                EventTier
+  title               String
+  venueName           String
+  venueAddress        String
+  latitude            Float?
+  longitude           Float?
+  scheduledAt         DateTime
+
+  totalSeats          Int
+  maleSeatsTotal      Int
+  femaleSeatsTotal    Int
+  minAge              Int?
+  maxAge              Int?
+  priceKobo           Int          @default(0)
+  isStrictInnerCircle Boolean      @default(false)
+
+  status              EventStatus  @default(UPCOMING)
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+
+  guests              EventGuest[]
+  ratings             EventRating[]
+
+  @@map("events")
+}
+
+model EventGuest {
+  id        String      @id @default(uuid())
+  eventId   String
+  event     Event       @relation(fields: [eventId], references: [id])
+  userId    String
+  user      User        @relation(fields: [userId], references: [id])
+  gender    Gender
+  status    GuestStatus @default(JOINED)
+  joinedAt  DateTime    @default(now())
+
+  @@unique([eventId, userId])
+  @@map("event_guests")
+}
+
+model EventRating {
+  id        String   @id @default(uuid())
+  eventId   String
+  event     Event    @relation(fields: [eventId], references: [id])
+  raterId   String
+  rater     User     @relation("RatingsGiven", fields: [raterId], references: [id])
+  rateeId   String
+  ratee     User     @relation("RatingsReceived", fields: [rateeId], references: [id])
+  score     Int
+  traits    String[] @default([])
+  createdAt DateTime @default(now())
+
+  @@unique([eventId, raterId, rateeId])
+  @@map("event_ratings")
+}
+
+// ---------- Matches, Calls, Dates ----------
+
+model Match {
+  id          String            @id @default(uuid())
+  eventId     String
+  userAId     String
+  userA       User              @relation("MatchUserA", fields: [userAId], references: [id])
+  userBId     String
+  userB       User              @relation("MatchUserB", fields: [userBId], references: [id])
+  status      MatchStatus       @default(PENDING)
+  createdAt   DateTime          @default(now())
+
+  call        Call?
+  reservation DateReservation?
+
+  @@unique([eventId, userAId, userBId])
+  @@map("matches")
+}
+
+model Call {
+  id                String             @id @default(uuid())
+  matchId           String             @unique
+  match             Match              @relation(fields: [matchId], references: [id])
+
+  // A time is "proposed" by one person, then either accepted (which copies
+  // it into scheduledAt) or countered with a new proposal by the other person.
+  proposedAt        DateTime?
+  proposedByUserId  String?
+  scheduledAt       DateTime?
+
+  dailyRoomName     String?
+  dailyRoomUrl      String?
+  startedAt         DateTime?
+  endedAt           DateTime?
+
+  userARevealed     Boolean            @default(false)
+  userBRevealed     Boolean            @default(false)
+  userADecision     CallDecisionType?
+  userBDecision     CallDecisionType?
+  // If only one person has decided by this time, a scheduled job resolves
+  // it (see src/jobs) rather than leaving the match stuck forever.
+  decisionDeadline  DateTime?
+  // Prevents the call-reminder cron job from emailing the same reminder twice.
+  reminderSentAt    DateTime?
+
+  status            CallStatus         @default(SCHEDULED)
+  createdAt         DateTime           @default(now())
+
+  @@map("calls")
+}
+
+model DateReservation {
+  id                String             @id @default(uuid())
+  matchId           String             @unique
+  match             Match              @relation(fields: [matchId], references: [id])
+
+  restaurantName    String
+  restaurantAddress String
+  latitude          Float?
+  longitude         Float?
+  scheduledAt       DateTime?
+
+  costPerPersonKobo Int
+  userAConfirmed    Boolean            @default(false)
+  userBConfirmed    Boolean            @default(false)
+
+  status            ReservationStatus  @default(PENDING)
+  expiresAt         DateTime
+  createdAt         DateTime           @default(now())
+
+  @@map("date_reservations")
+}
+
+// ---------- Wallet ----------
+
+model WalletTransaction {
+  id         String          @id @default(uuid())
+  userId     String
+  user       User            @relation(fields: [userId], references: [id])
+  type       WalletTxType
+  amountKobo Int
+  reference  String          @unique
+  status     WalletTxStatus  @default(PENDING)
+  metadata   Json?
+  createdAt  DateTime        @default(now())
+
+  @@map("wallet_transactions")
+}
+
+// ---------- Circle ----------
+
+model CirclePost {
+  id             String         @id @default(uuid())
+  authorId       String
+  author         User           @relation(fields: [authorId], references: [id])
+  content        String
+  mediaUrl       String?
+  mediaType      String?
+  isWeeklyPrompt Boolean        @default(false)
+  createdAt      DateTime       @default(now())
+
+  comments       PostComment[]
+  reactions      PostReaction[]
+  hiddenBy       HiddenPost[]
+  reports        ReportedPost[]
+
+  @@map("circle_posts")
+}
+
+model PostComment {
+  id        String     @id @default(uuid())
+  postId    String
+  post      CirclePost @relation(fields: [postId], references: [id])
+  authorId  String
+  author    User       @relation(fields: [authorId], references: [id])
+  content   String
+  createdAt DateTime   @default(now())
+
+  @@map("post_comments")
+}
+
+model PostReaction {
+  id        String       @id @default(uuid())
+  postId    String
+  post      CirclePost   @relation(fields: [postId], references: [id])
+  userId    String
+  user      User         @relation(fields: [userId], references: [id])
+  type      ReactionType
+  createdAt DateTime     @default(now())
+
+  @@unique([postId, userId])
+  @@map("post_reactions")
+}
+
+model HiddenPost {
+  id        String     @id @default(uuid())
+  userId    String
+  user      User       @relation(fields: [userId], references: [id])
+  postId    String
+  post      CirclePost @relation(fields: [postId], references: [id])
+  createdAt DateTime   @default(now())
+
+  @@unique([userId, postId])
+  @@map("hidden_posts")
+}
+
+model ReportedPost {
+  id         String     @id @default(uuid())
+  reporterId String
+  reporter   User       @relation("ReportsMade", fields: [reporterId], references: [id])
+  postId     String
+  post       CirclePost @relation(fields: [postId], references: [id])
+  reason     String?
+  createdAt  DateTime   @default(now())
+
+  @@map("reported_posts")
+}
+
+model BlockedUser {
+  id        String   @id @default(uuid())
+  blockerId String
+  blocker   User     @relation("BlockerOf", fields: [blockerId], references: [id])
+  blockedId String
+  blocked   User     @relation("BlockedByOf", fields: [blockedId], references: [id])
+  createdAt DateTime @default(now())
+
+  @@unique([blockerId, blockedId])
+  @@map("blocked_users")
+}
+
+// ---------- Notifications ----------
+
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String
+  user      User             @relation(fields: [userId], references: [id])
+  type      NotificationType
+  title     String
+  body      String
+  isRead    Boolean          @default(false)
+  metadata  Json?
+  createdAt DateTime         @default(now())
+
+  @@map("notifications")
+}
