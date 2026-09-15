@@ -2,7 +2,8 @@ import { Prisma } from "@prisma/client";
 import { db } from "../../db/client";
 import { AppError } from "../../middleware/errorHandler";
 import { getPresignedUploadUrl, UploadFolder } from "../../lib/r2";
-import { verifyIdEnhancedKyc } from "../../lib/smileId";
+import { getVerificationConfig, interpretVerificationStatus, MetamapWebhookPayload } from "../../lib/metamap";
+import { createNotification } from "../notifications/notifications.service";
 import { deriveHeadlineAndTags, QUIZ_QUESTIONS, scoreQuiz } from "./quiz";
 
 export async function getMyProfile(userId: string) {
@@ -69,61 +70,71 @@ export async function getCompatibilityResult(userId: string) {
   return { headline, tags };
 }
 
-export async function submitIdVerification(
-  userId: string,
-  input: {
-    firstName: string;
-    lastName: string;
-    dateOfBirth: string;
-    idType: string;
-    idNumber: string;
+/**
+ * Starts a MetaMap verification. Unlike Smile ID's old synchronous flow,
+ * this doesn't verify anything itself — it just marks the job as PENDING
+ * and hands back the config the frontend needs to launch MetaMap's SDK
+ * widget, which does the actual document/selfie capture. The real result
+ * arrives later via handleMetamapWebhook, below.
+ */
+export async function startIdVerification(userId: string) {
+  const user = await db.user.findUnique({ where: { id: userId } });
+  if (!user) throw new AppError("User not found.", 404);
+
+  await db.$transaction([
+    db.user.update({ where: { id: userId }, data: { idVerificationStatus: "PENDING" } }),
+    db.idVerificationJob.create({ data: { userId, status: "PENDING" } }),
+  ]);
+
+  return getVerificationConfig(userId);
+}
+
+/**
+ * Called by the webhook route once MetaMap finishes processing a
+ * verification (seconds to minutes later, sometimes longer if it needs
+ * manual review). Matches the result back to a user via the metadata
+ * that was attached when the verification started.
+ */
+export async function handleMetamapWebhook(payload: MetamapWebhookPayload) {
+  const userId = payload.metadata?.userId;
+  if (!userId) {
+    console.error("MetaMap webhook missing metadata.userId — can't match to a user:", payload);
+    return;
   }
-) {
-  const jobId = `gehtta-${userId}-${Date.now()}`;
 
-  await db.user.update({
-    where: { id: userId },
-    data: { idVerificationStatus: "PENDING" },
+  const status = interpretVerificationStatus(payload);
+
+  const job = await db.idVerificationJob.findFirst({
+    where: { userId, status: "PENDING" },
+    orderBy: { createdAt: "desc" },
   });
 
-  const job = await db.idVerificationJob.create({
-    data: { userId, providerJobId: jobId, status: "PENDING" },
-  });
+  await db.$transaction([
+    db.user.update({ where: { id: userId }, data: { idVerificationStatus: status } }),
+    ...(job
+      ? [
+          db.idVerificationJob.update({
+            where: { id: job.id },
+            data: {
+              status,
+              providerJobId: payload.verification?.id,
+              resultJson: payload as unknown as Prisma.InputJsonValue,
+            },
+          }),
+        ]
+      : []),
+  ]);
 
-  try {
-    const result = await verifyIdEnhancedKyc({ jobId, userId, ...input });
-
-    // Smile ID's result codes vary by product — "1012" is their documented
-    // "match" code family for Enhanced KYC at the time this was written.
-    // Double check this against current Smile ID docs before going live —
-    // result code meanings do get revised.
-    const isMatch = result.resultCode?.startsWith("1");
-    const status = isMatch ? "VERIFIED" : "FAILED";
-
-    await db.$transaction([
-      db.idVerificationJob.update({
-        where: { id: job.id },
-        data: { status, resultJson: result.raw as Prisma.InputJsonValue },
-      }),
-      db.user.update({ where: { id: userId }, data: { idVerificationStatus: status } }),
-    ]);
-
-    if (!isMatch) {
-      throw new AppError(
-        "The name on this document doesn't match your profile details.",
-        422
-      );
-    }
-
-    return { status, resultText: result.resultText };
-  } catch (err) {
-    if (err instanceof AppError) throw err;
-
-    await db.$transaction([
-      db.idVerificationJob.update({ where: { id: job.id }, data: { status: "FAILED" } }),
-      db.user.update({ where: { id: userId }, data: { idVerificationStatus: "FAILED" } }),
-    ]);
-    throw new AppError("ID verification failed. Please try again.", 502);
+  if (status !== "PENDING") {
+    await createNotification({
+      userId,
+      type: "GENERAL",
+      title: status === "VERIFIED" ? "ID verified" : "ID verification needs another look",
+      body:
+        status === "VERIFIED"
+          ? "Your ID has been verified. You're all set to continue."
+          : "We couldn't verify your ID automatically. Please try again or contact support.",
+    });
   }
 }
 

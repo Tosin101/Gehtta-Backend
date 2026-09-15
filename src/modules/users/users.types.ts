@@ -19,14 +19,6 @@ export const submitQuizSchema = z.object({
   answers: z.record(z.string(), z.string()),
 });
 
-export const submitIdVerificationSchema = z.object({
-  firstName: z.string().min(1),
-  lastName: z.string().min(1),
-  dateOfBirth: z.string().date(),
-  idType: z.enum(["NATIONAL_ID", "PASSPORT", "DRIVERS_LICENSE", "VOTERS_ID"]),
-  idNumber: z.string().min(4),
-});
-
 export const presignUploadSchema = z.object({
   folder: z.enum(["profile-photos", "voice-intros"]),
   fileExtension: z.string().min(1).max(5),

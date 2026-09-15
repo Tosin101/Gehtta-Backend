@@ -178,7 +178,7 @@ model IdVerificationJob {
   id         String               @id @default(uuid())
   userId     String
   user       User                 @relation(fields: [userId], references: [id])
-  provider   String               @default("smile_id")
+  provider   String               @default("metamap")
   providerJobId String?
   status     IdVerificationStatus @default(PENDING)
   resultJson Json?

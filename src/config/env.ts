@@ -26,11 +26,15 @@ const envSchema = z.object({
   R2_BUCKET_NAME: z.string().default("gehtta-uploads"),
   R2_PUBLIC_URL: z.string().default("PLACEHOLDER"),
 
-  // --- Smile ID (ID verification) ---
-  SMILE_ID_PARTNER_ID: z.string().default("PLACEHOLDER"),
-  SMILE_ID_API_KEY: z.string().default("PLACEHOLDER"),
-  SMILE_ID_ENV: z.enum(["sandbox", "production"]).default("sandbox"),
-  SMILE_ID_CALLBACK_URL: z.string().default("PLACEHOLDER"),
+  // --- MetaMap (ID verification) ---
+  // Client ID + secret come from MetaMap's dashboard immediately on signup.
+  // Flow ID comes from creating a "Flow" (verification policy) in their
+  // dashboard. Webhook secret is one YOU set when configuring the webhook
+  // URL under Integration -> Webhooks — it doesn't exist until you do that.
+  METAMAP_CLIENT_ID: z.string().default("PLACEHOLDER"),
+  METAMAP_CLIENT_SECRET: z.string().default("PLACEHOLDER"),
+  METAMAP_FLOW_ID: z.string().default("PLACEHOLDER"),
+  METAMAP_WEBHOOK_SECRET: z.string().default("PLACEHOLDER"),
 
   // --- Paystack (payments/wallet) ---
   PAYSTACK_SECRET_KEY: z.string().default("PLACEHOLDER"),
