@@ -317,6 +317,12 @@ model DateReservation {
   userAConfirmed    Boolean            @default(false)
   userBConfirmed    Boolean            @default(false)
 
+  // What each side has actually been charged and not yet been given back.
+  // Refunds always use these, never costPerPersonKobo, so changing the price
+  // can't change how much money comes back.
+  userAPaidKobo     Int                @default(0)
+  userBPaidKobo     Int                @default(0)
+
   status            ReservationStatus  @default(PENDING)
   expiresAt         DateTime
   createdAt         DateTime           @default(now())

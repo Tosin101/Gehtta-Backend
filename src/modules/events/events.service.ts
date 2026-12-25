@@ -1,6 +1,8 @@
 import { db } from "../../db/client";
 import { AppError } from "../../middleware/errorHandler";
 import { createNotification } from "../notifications/notifications.service";
+import { assertCanMeetPeople } from "../../lib/access";
+import { ageOn } from "../../lib/age";
 
 const ONE_MONTH_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -26,6 +28,7 @@ export async function createEvent(hostId: string, data: {
 }) {
   const host = await db.user.findUnique({ where: { id: hostId } });
   if (!host) throw new AppError("User not found.", 404);
+  assertCanMeetPeople(host);
 
   if (host.lastEventCreatedAt) {
     const elapsed = Date.now() - host.lastEventCreatedAt.getTime();
@@ -86,7 +89,8 @@ export async function listEvents(userId: string) {
 export async function getEvent(eventId: string) {
   const event = await db.event.findUnique({
     where: { id: eventId },
-    include: { guests: { include: { user: { select: { id: true, secretName: true, profilePhotoUrl: true } } } } },
+    // No photos here: guests are secret names only until a match reveals.
+    include: { guests: { include: { user: { select: { id: true, secretName: true } } } } },
   });
   if (!event) throw new AppError("Event not found.", 404);
   return attachSeatCounts(event);
@@ -100,6 +104,7 @@ export async function joinEvent(eventId: string, userId: string) {
   if (!event) throw new AppError("Event not found.", 404);
   if (!user) throw new AppError("User not found.", 404);
   if (!user.gender) throw new AppError("Complete your profile before joining an event.", 400);
+  assertCanMeetPeople(user);
 
   if (event.guests.some((g) => g.userId === userId)) {
     throw new AppError("You've already joined this event.", 409);
@@ -136,6 +141,10 @@ export async function submitRating(
   traits: string[]
 ) {
   if (raterId === rateeId) throw new AppError("You can't rate yourself.", 400);
+
+  const rater = await db.user.findUnique({ where: { id: raterId } });
+  if (!rater) throw new AppError("User not found.", 404);
+  assertCanMeetPeople(rater);
 
   const [raterGuest, rateeGuest] = await Promise.all([
     db.eventGuest.findUnique({ where: { eventId_userId: { eventId, userId: raterId } } }),
@@ -217,7 +226,7 @@ function isEligible(event: any, user: { dateOfBirth: Date | null; incomeBracket:
 
   if (event.minAge || event.maxAge) {
     if (!user.dateOfBirth) return false;
-    const age = Math.floor((Date.now() - user.dateOfBirth.getTime()) / (365.25 * 24 * 60 * 60 * 1000));
+    const age = ageOn(user.dateOfBirth);
     if (event.minAge && age < event.minAge) return false;
     if (event.maxAge && age > event.maxAge) return false;
   }

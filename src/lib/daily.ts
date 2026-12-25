@@ -9,10 +9,11 @@ function authHeader() {
 
 /**
  * Creates a private video room for one match's call. The room auto-expires
- * (Daily deletes it) so we don't accumulate abandoned rooms — `expiresInSeconds`
- * should cover the scheduled time plus the full 6-minute call window with buffer.
+ * (Daily deletes it) so we don't accumulate abandoned rooms. `expiresAt` must be
+ * worked out from the SCHEDULED call time, not from now, or a call booked for
+ * tomorrow would find its room already gone.
  */
-export async function createCallRoom(matchId: string, expiresInSeconds: number) {
+export async function createCallRoom(matchId: string, expiresAt: Date) {
   const response = await fetch(`${DAILY_BASE_URL}/rooms`, {
     method: "POST",
     headers: authHeader(),
@@ -20,7 +21,7 @@ export async function createCallRoom(matchId: string, expiresInSeconds: number) 
       name: `gehtta-match-${matchId}`,
       privacy: "private",
       properties: {
-        exp: Math.floor(Date.now() / 1000) + expiresInSeconds,
+        exp: Math.floor(expiresAt.getTime() / 1000),
         max_participants: 2,
         enable_screenshare: false,
         enable_chat: false,

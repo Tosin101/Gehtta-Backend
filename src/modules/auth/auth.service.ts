@@ -10,14 +10,14 @@ import {
   MAX_OTP_ATTEMPTS,
   otpExpiryDate,
 } from "../../lib/otp";
-import { signAccessToken, signRefreshToken, verifyRefreshToken } from "../../lib/jwt";
+import { hashRefreshToken, signAccessToken, signRefreshToken, verifyRefreshToken } from "../../lib/jwt";
 
 const PASSWORD_SALT_ROUNDS = 12;
 
 async function issueTokenPair(userId: string) {
   const accessToken = signAccessToken({ userId });
   const refreshToken = signRefreshToken({ userId });
-  const refreshTokenHash = await bcrypt.hash(refreshToken, PASSWORD_SALT_ROUNDS);
+  const refreshTokenHash = hashRefreshToken(refreshToken);
 
   await db.user.update({
     where: { id: userId },
@@ -208,18 +208,19 @@ export async function refreshSession(refreshToken: string) {
     throw new AppError("Session expired. Please sign in again.", 401);
   }
 
-  const user = await db.user.findUnique({ where: { id: payload.userId } });
-  if (!user?.refreshTokenHash) {
+  // Swap the old token for a new one in a single step. If this isn't the
+  // user's current token (already replaced, signed out, or password changed),
+  // nothing matches and the session is refused.
+  const refreshed = signRefreshToken({ userId: payload.userId });
+  const swapped = await db.user.updateMany({
+    where: { id: payload.userId, refreshTokenHash: hashRefreshToken(refreshToken) },
+    data: { refreshTokenHash: hashRefreshToken(refreshed) },
+  });
+  if (swapped.count === 0) {
     throw new AppError("Session expired. Please sign in again.", 401);
   }
 
-  const isMatch = await bcrypt.compare(refreshToken, user.refreshTokenHash);
-  if (!isMatch) {
-    throw new AppError("Session expired. Please sign in again.", 401);
-  }
-
-  // Rotate the refresh token on every use — limits how long a stolen token stays useful.
-  return issueTokenPair(user.id);
+  return { accessToken: signAccessToken({ userId: payload.userId }), refreshToken: refreshed };
 }
 
 export async function logout(userId: string) {

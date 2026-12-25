@@ -4,6 +4,8 @@ import { AppError } from "../../middleware/errorHandler";
 import { getPresignedUploadUrl, UploadFolder } from "../../lib/r2";
 import { getVerificationConfig, interpretVerificationStatus, MetamapWebhookPayload } from "../../lib/metamap";
 import { createNotification } from "../notifications/notifications.service";
+import { isAdult, MINIMUM_AGE } from "../../lib/age";
+import { haveBothRevealed } from "../matches/reveal";
 import { deriveHeadlineAndTags, QUIZ_QUESTIONS, scoreQuiz } from "./quiz";
 
 export async function getMyProfile(userId: string) {
@@ -17,6 +19,22 @@ export async function getMyProfile(userId: string) {
 }
 
 export async function updateProfile(userId: string, data: Prisma.UserUpdateInput) {
+  if (data.dateOfBirth instanceof Date) {
+    if (!isAdult(data.dateOfBirth)) {
+      throw new AppError(`You must be ${MINIMUM_AGE} or older to use Gehtta.`, 400);
+    }
+
+    // Changing your age after the ID check would make the check meaningless.
+    const current = await db.user.findUnique({ where: { id: userId } });
+    if (
+      current?.idVerificationStatus === "VERIFIED" &&
+      current.dateOfBirth &&
+      current.dateOfBirth.getTime() !== data.dateOfBirth.getTime()
+    ) {
+      throw new AppError("Your date of birth can't be changed after your ID is verified.", 409);
+    }
+  }
+
   try {
     const user = await db.user.update({ where: { id: userId }, data });
     const { passwordHash, otpCodeHash, refreshTokenHash, ...safe } = user;
@@ -80,6 +98,9 @@ export async function getCompatibilityResult(userId: string) {
 export async function startIdVerification(userId: string) {
   const user = await db.user.findUnique({ where: { id: userId } });
   if (!user) throw new AppError("User not found.", 404);
+  if (user.idVerificationStatus === "VERIFIED") {
+    throw new AppError("Your ID is already verified.", 409);
+  }
 
   await db.$transaction([
     db.user.update({ where: { id: userId }, data: { idVerificationStatus: "PENDING" } }),
@@ -157,8 +178,11 @@ export async function confirmUpload(
   return { [field]: publicUrl };
 }
 
-/** What OTHER users are allowed to see — no email, no real name, nothing private. */
-export async function getPublicProfile(userId: string) {
+/**
+ * What OTHER users are allowed to see: no email, no real name, nothing private.
+ * The photo is only filled in once both people have chosen to reveal.
+ */
+export async function getPublicProfile(viewerId: string, userId: string) {
   const user = await db.user.findUnique({
     where: { id: userId },
     select: {
@@ -173,5 +197,7 @@ export async function getPublicProfile(userId: string) {
     },
   });
   if (!user) throw new AppError("User not found.", 404);
-  return user;
+
+  const canSeePhoto = viewerId === userId || (await haveBothRevealed(viewerId, userId));
+  return { ...user, profilePhotoUrl: canSeePhoto ? user.profilePhotoUrl : null };
 }

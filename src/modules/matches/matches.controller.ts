@@ -13,7 +13,7 @@ export async function listMatchesHandler(req: Request, res: Response) {
 }
 
 export async function getMatchHandler(req: Request, res: Response) {
-  const match = await matchesService.getMatch(req.params.id, req.userId!);
+  const match = await matchesService.getMatchForViewer(req.params.id, req.userId!);
   res.json(match);
 }
 

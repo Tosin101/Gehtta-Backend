@@ -78,6 +78,6 @@ export async function confirmUploadHandler(req: Request, res: Response) {
 }
 
 export async function getPublicProfileHandler(req: Request, res: Response) {
-  const profile = await usersService.getPublicProfile(req.params.id);
+  const profile = await usersService.getPublicProfile(req.userId!, req.params.id);
   res.json(profile);
 }

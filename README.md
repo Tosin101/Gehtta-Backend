@@ -2,7 +2,7 @@
 
 Express + TypeScript + Prisma. Everything runs on Railway except the
 services that inherently need to be external: Daily.co (calls), Paystack
-(payments), Smile ID (ID verification), Resend (email/OTP/notifications),
+(payments), MetaMap (ID verification), Resend (email/OTP/notifications),
 and Cloudflare R2 (file storage — Railway has no built-in object storage).
 
 ## What's built
@@ -12,7 +12,7 @@ Every module the frontend needs, built in the same order as the screens:
 | Module | Covers |
 |---|---|
 | **Auth** | Signup, email OTP verify, login, forgot/reset password, refresh, logout |
-| **Users/Profile** | Profile fields, compatibility quiz submission, ID verification (Smile ID), photo + voice intro upload (R2 presigned URLs) |
+| **Users/Profile** | Profile fields, compatibility quiz submission, ID verification (MetaMap), photo + voice intro upload (R2 presigned URLs) |
 | **Events** | Create/host (one-per-month + even-seat rule enforced), browse (with Match-Make eligibility filtering), join (waiting room vs. live rating session based on timing), submit ratings, automatic mutual-match detection |
 | **Matches** | List matches, propose/accept a call time, Daily.co room creation, reveal, the post-call Match/Pop decision |
 | **Dates** | Restaurant/reservation proposal, per-person wallet-based confirmation (5-day window), cancellation with refunds |
@@ -34,7 +34,7 @@ Every module the frontend needs, built in the same order as the screens:
    ```
    `DATABASE_URL`, `JWT_ACCESS_SECRET`/`JWT_REFRESH_SECRET`, and
    `RESEND_API_KEY` are required to boot at all. Everything else
-   (R2, Smile ID, Paystack, Daily.co) is a `"PLACEHOLDER"` by design —
+   (R2, MetaMap, Paystack, Daily.co) is a `"PLACEHOLDER"` by design —
    the app starts fine without them, and each feature that needs one
    throws a clear, specific error the moment it's actually called
    without a real key, instead of a confusing SDK crash. Swap in your
@@ -43,7 +43,7 @@ Every module the frontend needs, built in the same order as the screens:
 3. **Generate the Prisma client and create the database tables**
    ```
    npx prisma generate
-   npx prisma migrate dev --name init
+   npx prisma migrate deploy
    ```
    Run this on your own machine, not inside a restricted sandbox —
    Prisma needs to download its query engine binary the first time,
@@ -86,7 +86,9 @@ src/
 │   ├── r2.ts                    # Cloudflare R2 presigned uploads
 │   ├── paystack.ts               # top-up initialization, verification, webhook signature check
 │   ├── daily.ts                   # call room + meeting token creation
-│   └── smileId.ts                  # Enhanced KYC (ID + name/DOB match)
+│   ├── metamap.ts                  # ID verification config + webhook
+│   ├── age.ts                      # 18+ rule
+│   └── access.ts                   # who may host, join and rate (18+ and ID verified)
 ├── middleware/
 │   ├── errorHandler.ts, requireAuth.ts, rateLimit.ts
 ├── modules/
@@ -99,20 +101,43 @@ src/
 └── server.ts
 ```
 
+## Tests
+
+Tests need their own empty Postgres database. Never point them at your real one.
+
+1. Create a database called `gehtta_test`.
+2. Create its tables, using that database's address:
+   ```
+   DATABASE_URL="postgresql://user:password@localhost:5432/gehtta_test" npx prisma migrate deploy
+   ```
+3. Run the tests:
+   ```
+   TEST_DATABASE_URL="postgresql://user:password@localhost:5432/gehtta_test" npm test
+   ```
+
+These commands are for Mac, Linux or Git Bash on Windows. Daily, Paystack and
+email are faked in tests, so no calls, charges or emails are made.
+
+## Rules the backend enforces
+
+- **Refunds** return exactly what each person paid. Once anyone has paid, the
+  restaurant and price are locked until someone cancels.
+- **Photos** are only sent once both people in a match have revealed. Until
+  then `profilePhotoUrl` is `null`. Circle posts never include photos.
+- **Private choices** stay private. A call includes `iRevealed`,
+  `bothRevealed` and `myDecision`, never the other person's answer on its own.
+- **Hosting, joining and rating** need an adult (18+) with a verified ID. To
+  test locally before MetaMap is set up, put `SKIP_ID_CHECK_FOR_TESTING="true"`
+  in your `.env`. The app refuses to start with that on in production.
+
 ## Honest gaps — not done yet, worth knowing about
 
-- **Prisma client was never fully generated in the environment this was
-  built in** (sandboxed, no access to Prisma's binary download servers).
-  The code was written carefully against the real package APIs (verified
-  Smile ID's actual SDK shape directly from its installed `.d.ts` files,
-  not from memory), but step 4 above is the real confirmation — treat a
-  clean `npm run typecheck` as the actual "this compiles" signal, not
-  this README.
-- **Smile ID's Enhanced KYC result-code check** (`resultCode?.startsWith("1")`
-  in `users.service.ts`) is my best understanding of their result-code
-  convention, not something tested against a live sandbox response —
-  worth confirming against Smile ID's dashboard the first time a real
-  verification runs.
+- **MetaMap's webhook format is unconfirmed.** The header name and status
+  words in `src/lib/metamap.ts` are a best guess until a real webhook arrives.
+  Nobody can join events until this works, so test it early. The date of birth
+  is also typed in by the user and not yet compared with the one on their ID.
+- **Restaurant prices come from the app user**, and both people are charged
+  the same amount. The 70/30 split and real restaurants are still to be built.
 - **Match/Pop mutual-rating threshold** (7/10, in `events.service.ts`) is a
   clearly-marked placeholder, worth revisiting with real event data.
   **The quiz scoring is no longer a placeholder** — `quiz.ts` is now built
@@ -127,8 +152,6 @@ src/
   correctly — maxes out at 100 like any other dimension — it just takes a
   more consistent answer pattern to get there. If Pace matters a lot for
   future matching features, a dedicated question would strengthen it.
-- **No automated tests.** Given the scope, this is a real gap worth closing
-  before this handles real signups, especially around the wallet debit/refund
-  and Match/Pop resolution logic, where a bug costs someone real money or a
-  stuck match.
+- **Tests cover the critical rules only**: money, sessions, call rooms, photo
+  privacy, and the 18+ and ID checks.
 - **CORS is wide open to a single `CLIENT_URL`** — fine for one frontend origin.

@@ -1,10 +1,11 @@
 import { db } from "../../db/client";
 import { AppError } from "../../middleware/errorHandler";
-import { createCallRoom, createMeetingToken } from "../../lib/daily";
+import { createCallRoom, createMeetingToken, deleteCallRoom } from "../../lib/daily";
 import { createNotification } from "../notifications/notifications.service";
+import { callForViewer } from "./reveal";
 
 const CALL_DURATION_SECONDS = 6 * 60; // 6-minute call, per the current product decision
-const ROOM_BUFFER_SECONDS = 30 * 60; // extra time so the room doesn't expire mid-flow
+const ROOM_BUFFER_SECONDS = 30 * 60; // extra time after the call so the room doesn't expire mid-flow
 const DECISION_WINDOW_MS = 24 * 60 * 60 * 1000; // both people have 24h post-call to decide
 
 function assertParticipant(match: { userAId: string; userBId: string }, userId: string) {
@@ -33,12 +34,32 @@ export async function listMatches(userId: string) {
     orderBy: { createdAt: "desc" },
   });
 
-  return matches.map((m) => ({
-    ...m,
-    otherUser: m.userAId === userId ? m.userB : m.userA,
-  }));
+  // userA and userB are deliberately not sent as they are, since they carry
+  // the photo. Only the other person's name goes out until both have revealed.
+  return matches.map(({ userA, userB, call, ...match }) => {
+    const other = match.userAId === userId ? userB : userA;
+    const bothRevealed = Boolean(call?.userARevealed && call?.userBRevealed);
+    return {
+      ...match,
+      call: call && callForViewer(call, match, userId),
+      otherUser: { ...other, profilePhotoUrl: bothRevealed ? other.profilePhotoUrl : null },
+    };
+  });
 }
 
+/** One match as a participant is allowed to see it. */
+export async function getMatchForViewer(matchId: string, userId: string) {
+  const { call, ...match } = await getMatch(matchId, userId);
+  return { ...match, call: call && callForViewer(call, match, userId) };
+}
+
+function assertInFuture(time: Date) {
+  if (time.getTime() <= Date.now()) {
+    throw new AppError("That time has already passed. Pick a later one.", 400);
+  }
+}
+
+/** Internal use. Holds both people's private choices, so never send it straight to the app. */
 export async function getMatch(matchId: string, userId: string) {
   const match = await db.match.findUnique({
     where: { id: matchId },
@@ -51,6 +72,7 @@ export async function getMatch(matchId: string, userId: string) {
 
 export async function proposeCallTime(matchId: string, userId: string, proposedAt: string) {
   const match = await getMatch(matchId, userId);
+  assertInFuture(new Date(proposedAt));
 
   const call = await db.call.upsert({
     where: { matchId },
@@ -65,7 +87,7 @@ export async function proposeCallTime(matchId: string, userId: string, proposedA
     body: "Someone you matched with suggested a time to talk. Review it in Matches.",
   });
 
-  return call;
+  return callForViewer(call, match, userId);
 }
 
 export async function acceptCallTime(matchId: string, userId: string) {
@@ -77,7 +99,19 @@ export async function acceptCallTime(matchId: string, userId: string) {
     throw new AppError("Wait for the other person to accept — you proposed this time.", 400);
   }
 
-  const room = await createCallRoom(matchId, CALL_DURATION_SECONDS + ROOM_BUFFER_SECONDS);
+  // Tapping accept twice must not replace the room people are about to join.
+  if (call.dailyRoomName && call.scheduledAt?.getTime() === call.proposedAt.getTime()) {
+    return callForViewer(call, match, userId);
+  }
+  assertInFuture(call.proposedAt);
+
+  // Rescheduling: Daily won't create a second room with the same name.
+  if (call.dailyRoomName) await deleteCallRoom(call.dailyRoomName);
+
+  const roomExpiresAt = new Date(
+    call.proposedAt.getTime() + (CALL_DURATION_SECONDS + ROOM_BUFFER_SECONDS) * 1000
+  );
+  const room = await createCallRoom(matchId, roomExpiresAt);
 
   const updated = await db.call.update({
     where: { matchId },
@@ -85,6 +119,7 @@ export async function acceptCallTime(matchId: string, userId: string) {
       scheduledAt: call.proposedAt,
       dailyRoomName: room.name,
       dailyRoomUrl: room.url,
+      reminderSentAt: null, // a rescheduled call needs its own reminder
     },
   });
 
@@ -99,7 +134,7 @@ export async function acceptCallTime(matchId: string, userId: string) {
     )
   );
 
-  return updated;
+  return callForViewer(updated, match, userId);
 }
 
 export async function getCallJoinInfo(matchId: string, userId: string) {

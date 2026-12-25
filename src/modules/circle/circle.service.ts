@@ -22,7 +22,7 @@ export async function listPosts(userId: string, filter?: string) {
       authorId: { notIn: blockedAuthorIds },
     },
     include: {
-      author: { select: { id: true, secretName: true, profilePhotoUrl: true } },
+      author: { select: { id: true, secretName: true } },
       reactions: true,
       _count: { select: { comments: true } },
     },
@@ -55,10 +55,10 @@ export async function getPost(postId: string) {
   const post = await db.circlePost.findUnique({
     where: { id: postId },
     include: {
-      author: { select: { id: true, secretName: true, profilePhotoUrl: true } },
+      author: { select: { id: true, secretName: true } },
       reactions: true,
       comments: {
-        include: { author: { select: { id: true, secretName: true, profilePhotoUrl: true } } },
+        include: { author: { select: { id: true, secretName: true } } },
         orderBy: { createdAt: "asc" },
       },
     },

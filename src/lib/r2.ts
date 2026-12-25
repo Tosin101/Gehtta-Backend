@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { env, requireConfigured } from "../config/env";
@@ -35,7 +36,8 @@ export async function getPresignedUploadUrl(
   fileExtension: string
 ) {
   const client = getClient();
-  const key = `${folder}/${userId}-${Date.now()}.${fileExtension.replace(/^\./, "")}`;
+  // Random name, so nobody can work out a hidden photo's address from a user id.
+  const key = `${folder}/${userId}/${crypto.randomUUID()}.${fileExtension.replace(/^\./, "")}`;
 
   const command = new PutObjectCommand({
     Bucket: env.R2_BUCKET_NAME,

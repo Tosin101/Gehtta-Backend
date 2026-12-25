@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { Prisma } from "@prisma/client";
 import { db } from "../../db/client";
 import { AppError } from "../../middleware/errorHandler";
 import { initializeTransaction, verifyTransaction } from "../../lib/paystack";
@@ -44,34 +45,47 @@ export async function initiateTopup(userId: string, amountKobo: number) {
 
 /**
  * Called from the Paystack webhook once payment succeeds. Re-verifies with
- * Paystack directly (never trusts the webhook payload alone — signature
+ * Paystack directly (never trusts the webhook payload alone: signature
  * verification proves the request came from Paystack, but the actual
  * amount/status should still be confirmed via the API) before crediting anything.
  */
 export async function confirmTopup(reference: string) {
   const transaction = await db.walletTransaction.findUnique({ where: { reference } });
   if (!transaction || transaction.type !== "TOPUP") return;
-  if (transaction.status === "SUCCESS") return; // already processed — webhooks can fire more than once
+  if (transaction.status === "SUCCESS") return; // already processed, webhooks can fire more than once
 
   const verified = await verifyTransaction(reference);
-  if (verified.status !== "success") {
-    await db.walletTransaction.update({
-      where: { reference },
+  const paidInFull = verified.status === "success" && verified.amount === transaction.amountKobo;
+
+  if (!paidInFull) {
+    if (verified.status === "success") {
+      console.error(
+        `Top-up ${reference}: Paystack reports ${verified.amount} kobo, expected ${transaction.amountKobo}. Not credited, needs a manual look.`
+      );
+    }
+    await db.walletTransaction.updateMany({
+      where: { reference, status: "PENDING" },
       data: { status: "FAILED" },
     });
     return;
   }
 
-  await db.$transaction([
-    db.walletTransaction.update({
-      where: { reference },
+  // Paystack can deliver the same webhook twice at the same moment. Only the
+  // request that flips the row to SUCCESS is allowed to credit the wallet.
+  const credited = await db.$transaction(async (tx) => {
+    const claimed = await tx.walletTransaction.updateMany({
+      where: { reference, status: { not: "SUCCESS" } },
       data: { status: "SUCCESS" },
-    }),
-    db.user.update({
+    });
+    if (claimed.count === 0) return false;
+
+    await tx.user.update({
       where: { id: transaction.userId },
       data: { walletBalanceKobo: { increment: transaction.amountKobo } },
-    }),
-  ]);
+    });
+    return true;
+  });
+  if (!credited) return;
 
   await createNotification({
     userId: transaction.userId,
@@ -82,59 +96,46 @@ export async function confirmTopup(reference: string) {
 }
 
 /**
- * Internal helper — called by the Dates module when a reservation is
- * confirmed. Throws if the balance is insufficient rather than letting the
- * balance go negative.
+ * Takes money out of a wallet. Always runs inside the caller's transaction,
+ * so the charge and whatever it pays for either both happen or neither does.
+ *
+ * The balance check and the deduction are one database statement, so two
+ * charges at the same moment can't both spend the same money.
  */
-export async function debitWallet(userId: string, amountKobo: number, reason: string) {
-  const user = await db.user.findUnique({ where: { id: userId } });
-  if (!user) throw new AppError("User not found.", 404);
-
-  if (user.walletBalanceKobo < amountKobo) {
-    throw new AppError("Insufficient wallet balance.", 402);
-  }
+export async function debitWallet(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  amountKobo: number,
+  reason: string
+) {
+  const charged = await tx.user.updateMany({
+    where: { id: userId, walletBalanceKobo: { gte: amountKobo } },
+    data: { walletBalanceKobo: { decrement: amountKobo } },
+  });
+  if (charged.count === 0) throw new AppError("Insufficient wallet balance.", 402);
 
   const reference = `debit-${userId}-${crypto.randomUUID()}`;
-
-  await db.$transaction([
-    db.walletTransaction.create({
-      data: {
-        userId,
-        type: "DATE_DEBIT",
-        amountKobo,
-        reference,
-        status: "SUCCESS",
-        metadata: { reason },
-      },
-    }),
-    db.user.update({
-      where: { id: userId },
-      data: { walletBalanceKobo: { decrement: amountKobo } },
-    }),
-  ]);
-
+  await tx.walletTransaction.create({
+    data: { userId, type: "DATE_DEBIT", amountKobo, reference, status: "SUCCESS", metadata: { reason } },
+  });
   return { reference };
 }
 
-export async function refundWallet(userId: string, amountKobo: number, reason: string) {
+/** Puts money back into a wallet. Runs inside the caller's transaction, same reason as debitWallet. */
+export async function refundWallet(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  amountKobo: number,
+  reason: string
+) {
+  await tx.user.update({
+    where: { id: userId },
+    data: { walletBalanceKobo: { increment: amountKobo } },
+  });
+
   const reference = `refund-${userId}-${crypto.randomUUID()}`;
-
-  await db.$transaction([
-    db.walletTransaction.create({
-      data: {
-        userId,
-        type: "REFUND",
-        amountKobo,
-        reference,
-        status: "SUCCESS",
-        metadata: { reason },
-      },
-    }),
-    db.user.update({
-      where: { id: userId },
-      data: { walletBalanceKobo: { increment: amountKobo } },
-    }),
-  ]);
-
+  await tx.walletTransaction.create({
+    data: { userId, type: "REFUND", amountKobo, reference, status: "SUCCESS", metadata: { reason } },
+  });
   return { reference };
 }

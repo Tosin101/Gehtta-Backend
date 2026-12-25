@@ -47,6 +47,16 @@ const envSchema = z.object({
   PORT: z.coerce.number().default(4000),
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   CLIENT_URL: z.string().default("http://localhost:3000"),
+
+  // Lets you test events locally before MetaMap is set up. The 18+ rule still
+  // applies. The app refuses to start with this on in production.
+  SKIP_ID_CHECK_FOR_TESTING: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
+}).refine((e) => !(e.SKIP_ID_CHECK_FOR_TESTING && e.NODE_ENV === "production"), {
+  message: "SKIP_ID_CHECK_FOR_TESTING can't be true in production",
+  path: ["SKIP_ID_CHECK_FOR_TESTING"],
 });
 
 const parsed = envSchema.safeParse(process.env);
